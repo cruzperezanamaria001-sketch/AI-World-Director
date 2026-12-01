@@ -6,7 +6,6 @@ import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
@@ -16,8 +15,8 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraftforge.registries.ForgeRegistries;
 import net.minecraftforge.fml.loading.FMLPaths;
+import net.minecraftforge.registries.ForgeRegistries;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -27,59 +26,87 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.Base64;
-import java.util.List;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.nio.file.attribute.PosixFilePermission;
-import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class BridgeServer {
     private static final Gson GSON = new Gson();
     private static final int PORT = 38765;
+    private static final int MAX_REQUEST_BYTES = 16_384;
+    private static final int MAX_CACHED_ACTIONS = 256;
+    private static final long RATE_WINDOW_MILLIS = 60_000L;
+    private static final int MAX_REQUESTS_PER_WINDOW = 120;
+
     private static volatile HttpServer httpServer;
+    private static volatile ExecutorService httpExecutor;
     private static volatile MinecraftServer minecraftServer;
     private static volatile String token;
-    private static final int MAX_CACHED_ACTIONS = 256;
+    private static volatile String sessionId;
     private static final Map<String, JsonObject> ACTION_RESULTS = new LinkedHashMap<>();
+    private static final Map<String, String> ACTION_FINGERPRINTS = new LinkedHashMap<>();
+    private static final AtomicLong RATE_WINDOW_START = new AtomicLong(System.currentTimeMillis());
+    private static final AtomicInteger RATE_REQUESTS = new AtomicInteger();
 
     private BridgeServer() {}
 
     public static synchronized void start(MinecraftServer server) {
         if (httpServer != null) return;
         minecraftServer = server;
+        sessionId = UUID.randomUUID().toString();
         ACTION_RESULTS.clear();
+        ACTION_FINGERPRINTS.clear();
+        RATE_WINDOW_START.set(System.currentTimeMillis());
+        RATE_REQUESTS.set(0);
         try {
             token = loadOrCreateToken();
             HttpServer instance = HttpServer.create(new InetSocketAddress("127.0.0.1", PORT), 0);
             instance.createContext("/", BridgeServer::handle);
-            instance.setExecutor(Executors.newFixedThreadPool(2, runnable -> {
+            ExecutorService executor = Executors.newFixedThreadPool(4, runnable -> {
                 Thread thread = new Thread(runnable, "AIWorldDirector-HTTP");
                 thread.setDaemon(true);
                 return thread;
-            }));
+            });
+            instance.setExecutor(executor);
             instance.start();
+            httpExecutor = executor;
             httpServer = instance;
             AIWorldDirector.LOGGER.info("AI World Director bridge listening on 127.0.0.1:{}", PORT);
             AIWorldDirector.LOGGER.info("Bridge token saved in config/aiworlddirector.token (keep it private).");
-            WorldEventLog.add("bridge_started", "Local AI bridge started on port " + PORT);
+            WorldEventLog.add("bridge_started", "Local AI bridge started; session " + sessionId);
         } catch (Exception exception) {
+            minecraftServer = null;
+            sessionId = null;
             AIWorldDirector.LOGGER.error("Could not start the local AI bridge", exception);
         }
     }
 
     public static synchronized void stop() {
         HttpServer current = httpServer;
+        ExecutorService executor = httpExecutor;
         httpServer = null;
+        httpExecutor = null;
         minecraftServer = null;
+        sessionId = null;
+        token = null;
         ACTION_RESULTS.clear();
-        if (current != null) current.stop(0);
+        ACTION_FINGERPRINTS.clear();
+        if (current != null) current.stop(1);
+        if (executor != null) executor.shutdownNow();
     }
 
     private static String loadOrCreateToken() throws IOException {
@@ -108,47 +135,141 @@ public final class BridgeServer {
                     PosixFilePermission.OWNER_WRITE
             ));
         } catch (UnsupportedOperationException ignored) {
-            // Windows filesystems do not expose POSIX permissions. The token remains
-            // inside the user's Minecraft config directory.
+            // Windows filesystems do not expose POSIX permissions.
         }
     }
 
     private static void handle(HttpExchange exchange) throws IOException {
         try {
-            String path = exchange.getRequestURI().getPath();
-            if ("GET".equals(exchange.getRequestMethod()) && "/health".equals(path)) {
-                respond(exchange, 200, ok("ready"));
+            exchange.getResponseHeaders().set("X-Request-Id", UUID.randomUUID().toString());
+            if (!allowRequest()) {
+                respond(exchange, 429, error("rate_limited"));
                 return;
             }
+
+            String path = exchange.getRequestURI().getPath();
+            String method = exchange.getRequestMethod();
+            if ("GET".equals(method) && "/health".equals(path)) {
+                JsonObject health = ok("ready");
+                health.addProperty("service", "ai-world-director-local-bridge");
+                health.addProperty("protocol_version", "1");
+                health.addProperty("session_id", sessionId == null ? "" : sessionId);
+                health.addProperty("player_online", minecraftServer != null
+                        && !minecraftServer.getPlayerList().getPlayers().isEmpty());
+                respond(exchange, minecraftServer == null ? 503 : 200, health);
+                return;
+            }
+
             if (!authorized(exchange)) {
                 respond(exchange, 401, error("unauthorized"));
                 return;
             }
-            if ("GET".equals(exchange.getRequestMethod()) && "/v1/player".equals(path)) {
-                respond(exchange, 200, playerStatus());
-            } else if ("GET".equals(exchange.getRequestMethod()) && "/v1/world".equals(path)) {
-                respond(exchange, 200, worldStatus());
-            } else if ("GET".equals(exchange.getRequestMethod()) && "/v1/events".equals(path)) {
-                respond(exchange, 200, eventsStatus());
-            } else if ("POST".equals(exchange.getRequestMethod()) && "/v1/actions".equals(path)) {
-                byte[] requestBytes = exchange.getRequestBody().readNBytes(16385);
-                if (requestBytes.length > 16384) {
+
+            if ("/v1/player".equals(path) || "/v1/world".equals(path) || "/v1/events".equals(path)
+                    || "/v1/actions".equals(path)) {
+                boolean allowedMethod = ("/v1/actions".equals(path) && "POST".equals(method))
+                        || (!"/v1/actions".equals(path) && "GET".equals(method));
+                if (!allowedMethod) {
+                    exchange.getResponseHeaders().set("Allow", "/v1/actions".equals(path) ? "POST" : "GET");
+                    respond(exchange, 405, error("method_not_allowed"));
+                    return;
+                }
+            }
+
+            if ("GET".equals(method) && "/v1/player".equals(path)) {
+                JsonObject result = playerStatus();
+                respond(exchange, result.get("ok").getAsBoolean() ? 200 : 503, result);
+            } else if ("GET".equals(method) && "/v1/world".equals(path)) {
+                JsonObject result = worldStatus();
+                respond(exchange, result.get("ok").getAsBoolean() ? 200 : 503, result);
+            } else if ("GET".equals(method) && "/v1/events".equals(path)) {
+                respond(exchange, 200, eventsStatus(parseEventLimit(exchange)));
+            } else if ("POST".equals(method) && "/v1/actions".equals(path)) {
+                String contentType = exchange.getRequestHeaders().getFirst("Content-Type");
+                if (contentType == null || !contentType.toLowerCase(Locale.ROOT).startsWith("application/json")) {
+                    respond(exchange, 415, error("content_type_must_be_json"));
+                    return;
+                }
+                String length = exchange.getRequestHeaders().getFirst("Content-Length");
+                if (length != null) {
+                    try {
+                        if (Long.parseLong(length) > MAX_REQUEST_BYTES) {
+                            respond(exchange, 413, error("request_too_large"));
+                            return;
+                        }
+                    } catch (NumberFormatException ignored) {
+                        respond(exchange, 400, error("invalid_content_length"));
+                        return;
+                    }
+                }
+                byte[] requestBytes = exchange.getRequestBody().readNBytes(MAX_REQUEST_BYTES + 1);
+                if (requestBytes.length == 0) {
+                    respond(exchange, 400, error("empty_request_body"));
+                    return;
+                }
+                if (requestBytes.length > MAX_REQUEST_BYTES) {
                     respond(exchange, 413, error("request_too_large"));
                     return;
                 }
-                String body = new String(requestBytes, StandardCharsets.UTF_8);
-                JsonObject request = JsonParser.parseString(body).getAsJsonObject();
+                JsonObject request;
+                try {
+                    var parsed = JsonParser.parseString(new String(requestBytes, StandardCharsets.UTF_8));
+                    if (!parsed.isJsonObject()) {
+                        respond(exchange, 400, error("request_must_be_json_object"));
+                        return;
+                    }
+                    request = parsed.getAsJsonObject();
+                } catch (RuntimeException parseError) {
+                    respond(exchange, 400, error("invalid_json"));
+                    return;
+                }
                 JsonObject result = executeAction(request);
-                respond(exchange, result.get("ok").getAsBoolean() ? 200 : 400, result);
+                int status = result.get("ok").getAsBoolean() ? 200 : actionErrorStatus(result);
+                respond(exchange, status, result);
             } else {
                 respond(exchange, 404, error("not_found"));
             }
         } catch (Exception exception) {
             AIWorldDirector.LOGGER.warn("Bridge request failed: {}", exception.toString());
-            respond(exchange, 500, error("internal_error"));
+            if (exchange.getResponseCode() == -1) {
+                respond(exchange, 500, error("internal_error"));
+            }
         } finally {
             exchange.close();
         }
+    }
+
+    private static boolean allowRequest() {
+        long now = System.currentTimeMillis();
+        long start = RATE_WINDOW_START.get();
+        if (now - start >= RATE_WINDOW_MILLIS && RATE_WINDOW_START.compareAndSet(start, now)) {
+            RATE_REQUESTS.set(0);
+        }
+        return RATE_REQUESTS.incrementAndGet() <= MAX_REQUESTS_PER_WINDOW;
+    }
+
+    private static int parseEventLimit(HttpExchange exchange) {
+        String query = exchange.getRequestURI().getRawQuery();
+        if (query == null || query.isBlank()) return 50;
+        for (String pair : query.split("&")) {
+            String[] parts = pair.split("=", 2);
+            if (parts.length == 2 && "limit".equals(parts[0])) {
+                try {
+                    return Math.max(1, Math.min(200, Integer.parseInt(parts[1])));
+                } catch (NumberFormatException ignored) {
+                    return 50;
+                }
+            }
+        }
+        return 50;
+    }
+
+    private static int actionErrorStatus(JsonObject result) {
+        String error = result.has("error") ? result.get("error").getAsString() : "";
+        if ("action_id_conflict".equals(error)) return 409;
+        if ("action_timeout".equals(error)) return 504;
+        if ("server_not_ready".equals(error) || "no_player_online".equals(error)) return 503;
+        return 400;
     }
 
     private static boolean authorized(HttpExchange exchange) {
@@ -166,24 +287,41 @@ public final class BridgeServer {
         ServerPlayer player = firstPlayer(server);
         if (player == null) return error("no_player_online");
         JsonObject result = ok("player_status");
+        result.addProperty("session_id", sessionId);
         result.addProperty("name", player.getGameProfile().getName());
         result.addProperty("health", player.getHealth());
         result.addProperty("max_health", player.getMaxHealth());
         result.addProperty("food", player.getFoodData().getFoodLevel());
+        result.addProperty("saturation", player.getFoodData().getSaturationLevel());
+        result.addProperty("experience_level", player.experienceLevel);
+        result.addProperty("experience_progress", player.experienceProgress);
+        result.addProperty("armor", player.getArmorValue());
+        result.addProperty("on_ground", player.onGround());
         result.addProperty("x", player.getX());
         result.addProperty("y", player.getY());
         result.addProperty("z", player.getZ());
         result.addProperty("dimension", player.level().dimension().location().toString());
+        result.addProperty("game_mode", server.getPlayerList().getPlayer(player.getUUID()) == null
+                ? "unknown" : server.getPlayerList().getPlayer(player.getUUID()).gameMode.getGameModeForPlayer().getName());
         JsonArray inventory = new JsonArray();
         for (ItemStack stack : player.getInventory().items) {
             if (!stack.isEmpty()) {
                 JsonObject item = new JsonObject();
-                item.addProperty("id", ForgeRegistries.ITEMS.getKey(stack.getItem()).toString());
+                ResourceLocation itemKey = ForgeRegistries.ITEMS.getKey(stack.getItem());
+                item.addProperty("id", itemKey == null ? "unknown" : itemKey.toString());
                 item.addProperty("count", stack.getCount());
                 inventory.add(item);
             }
         }
         result.add("inventory", inventory);
+        ItemStack offhand = player.getOffhandItem();
+        if (!offhand.isEmpty()) {
+            JsonObject held = new JsonObject();
+            ResourceLocation key = ForgeRegistries.ITEMS.getKey(offhand.getItem());
+            held.addProperty("id", key == null ? "unknown" : key.toString());
+            held.addProperty("count", offhand.getCount());
+            result.add("offhand", held);
+        }
         return result;
     }
 
@@ -192,47 +330,83 @@ public final class BridgeServer {
         if (server == null) return error("server_not_ready");
         ServerLevel level = server.overworld();
         JsonObject result = ok("world_status");
+        result.addProperty("session_id", sessionId);
         result.addProperty("day_time", level.getDayTime());
         result.addProperty("game_time", level.getGameTime());
+        result.addProperty("day", Math.floorDiv(level.getDayTime(), 24000L));
         result.addProperty("raining", level.isRaining());
         result.addProperty("thundering", level.isThundering());
+        result.addProperty("rain_time", level.getLevelData().getClearWeatherTime());
         result.addProperty("online_players", server.getPlayerList().getPlayers().size());
         result.addProperty("dimension", level.dimension().location().toString());
+        result.addProperty("difficulty", level.getDifficulty().getKey());
+        result.addProperty("spawn_x", level.getSharedSpawnPos().getX());
+        result.addProperty("spawn_y", level.getSharedSpawnPos().getY());
+        result.addProperty("spawn_z", level.getSharedSpawnPos().getZ());
+        result.addProperty("world_border_size", level.getWorldBorder().getSize());
         return result;
     }
 
-    private static JsonObject eventsStatus() {
+    private static JsonObject eventsStatus(int limit) {
         JsonObject result = ok("recent_events");
+        result.addProperty("session_id", sessionId);
         JsonArray array = new JsonArray();
-        WorldEventLog.recent(50).forEach(array::add);
+        WorldEventLog.recent(limit).forEach(array::add);
         result.add("events", array);
         return result;
     }
 
     private static synchronized JsonObject executeAction(JsonObject request) throws Exception {
         String actionId = stringValue(request, "action_id", "");
-        if (actionId.isBlank() || actionId.length() > 128) return error("invalid_action_id");
+        if (actionId.isBlank() || actionId.length() > 128 || !actionId.matches("[A-Za-z0-9._:-]+")) {
+            return error("invalid_action_id");
+        }
+        String requestedSession = stringValue(request, "session_id", "");
+        if (!requestedSession.isBlank() && !requestedSession.equals(sessionId)) {
+            return error("stale_session");
+        }
+        String fingerprint = fingerprint(request);
         JsonObject cached = ACTION_RESULTS.get(actionId);
-        if (cached != null) return cached.deepCopy();
+        if (cached != null) {
+            if (!fingerprint.equals(ACTION_FINGERPRINTS.get(actionId))) return error("action_id_conflict");
+            return cached.deepCopy();
+        }
 
         JsonObject result = executeActionOnce(request);
         if (result.has("ok") && result.get("ok").getAsBoolean()) {
             ACTION_RESULTS.put(actionId, result.deepCopy());
+            ACTION_FINGERPRINTS.put(actionId, fingerprint);
             while (ACTION_RESULTS.size() > MAX_CACHED_ACTIONS) {
                 String oldest = ACTION_RESULTS.keySet().iterator().next();
                 ACTION_RESULTS.remove(oldest);
+                ACTION_FINGERPRINTS.remove(oldest);
             }
         }
         return result;
     }
 
+    private static String fingerprint(JsonObject request) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(request.toString().getBytes(StandardCharsets.UTF_8));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is unavailable", impossible);
+        }
+    }
+
     private static JsonObject executeActionOnce(JsonObject request) throws Exception {
         MinecraftServer server = minecraftServer;
         if (server == null) return error("server_not_ready");
-        if (!request.has("type") || !request.get("type").isJsonPrimitive()) return error("missing_action_type");
+        if (!request.has("type") || !request.get("type").isJsonPrimitive()
+                || !request.get("type").getAsJsonPrimitive().isString()) {
+            return error("missing_action_type");
+        }
         String type = request.get("type").getAsString();
-        JsonObject payload = request.has("payload") && request.get("payload").isJsonObject()
-                ? request.getAsJsonObject("payload") : new JsonObject();
+        if (request.has("payload") && !request.get("payload").isJsonObject()) {
+            return error("payload_must_be_object");
+        }
+        JsonObject payload = request.has("payload") ? request.getAsJsonObject("payload") : new JsonObject();
 
         CompletableFuture<JsonObject> future = new CompletableFuture<>();
         server.execute(() -> {
@@ -242,21 +416,23 @@ public final class BridgeServer {
                     future.complete(error("no_player_online"));
                     return;
                 }
-                JsonObject result;
-                switch (type) {
-                    case "spawn_entity" -> result = spawnEntities(player, payload);
-                    case "give_item" -> result = giveItem(player, payload);
-                    case "set_time" -> result = setTime(server, payload);
-                    case "set_weather" -> result = setWeather(server, payload);
-                    default -> result = error("unsupported_action");
-                }
+                JsonObject result = switch (type) {
+                    case "spawn_entity" -> spawnEntities(player, payload);
+                    case "give_item" -> giveItem(player, payload);
+                    case "set_time" -> setTime(server, payload);
+                    case "set_weather" -> setWeather(server, payload);
+                    case "heal_player" -> healPlayer(player, payload);
+                    case "feed_player" -> feedPlayer(player, payload);
+                    default -> error("unsupported_action");
+                };
                 future.complete(result);
             } catch (Exception exception) {
+                AIWorldDirector.LOGGER.warn("Director action failed: {}", exception.toString());
                 future.complete(error("action_failed"));
             }
         });
         try {
-            return future.get(6, TimeUnit.SECONDS);
+            return future.get(8, TimeUnit.SECONDS);
         } catch (Exception exception) {
             return error("action_timeout");
         }
@@ -282,8 +458,10 @@ public final class BridgeServer {
             BlockPos pos = BlockPos.containing(x, player.getY(), z);
             Entity entity = entityType.create(level);
             if (entity != null) {
-                entity.moveTo(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5, level.random.nextFloat() * 360.0F, 0.0F);
-                if (level.noCollision(entity) && level.addFreshEntity(entity)) spawned++;
+                entity.moveTo(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5,
+                        level.random.nextFloat() * 360.0F, 0.0F);
+                if (level.getWorldBorder().isWithinBounds(pos)
+                        && level.noCollision(entity) && level.addFreshEntity(entity)) spawned++;
             }
         }
         WorldEventLog.add("director_action", "Spawned " + spawned + " " + id);
@@ -291,6 +469,7 @@ public final class BridgeServer {
         result.addProperty("requested", count);
         result.addProperty("spawned", spawned);
         result.addProperty("entity", id);
+        if (spawned < count) result.addProperty("warning", "some_entities_could_not_spawn");
         return result;
     }
 
@@ -302,10 +481,11 @@ public final class BridgeServer {
         Item item = key == null ? null : ForgeRegistries.ITEMS.getValue(key);
         if (item == null || item == net.minecraft.world.item.Items.AIR) return error("unknown_item");
         int capacity = 0;
+        ItemStack comparison = new ItemStack(item);
         for (ItemStack slot : player.getInventory().items) {
             if (slot.isEmpty()) {
                 capacity += item.getMaxStackSize();
-            } else if (ItemStack.isSameItemSameTags(slot, new ItemStack(item))) {
+            } else if (ItemStack.isSameItemSameTags(slot, comparison)) {
                 capacity += Math.max(0, slot.getMaxStackSize() - slot.getCount());
             }
             if (capacity >= count) break;
@@ -320,6 +500,34 @@ public final class BridgeServer {
         JsonObject result = ok("give_item");
         result.addProperty("item", id);
         result.addProperty("count", count);
+        return result;
+    }
+
+    private static JsonObject healPlayer(ServerPlayer player, JsonObject payload) {
+        int amount = intValue(payload, "amount", 4);
+        if (amount < 1 || amount > 20) return error("invalid_heal_amount");
+        float before = player.getHealth();
+        player.heal(amount);
+        float healed = player.getHealth() - before;
+        WorldEventLog.add("director_action", "Restored " + healed + " health to " + player.getGameProfile().getName());
+        JsonObject result = ok("heal_player");
+        result.addProperty("requested", amount);
+        result.addProperty("restored", healed);
+        result.addProperty("health", player.getHealth());
+        return result;
+    }
+
+    private static JsonObject feedPlayer(ServerPlayer player, JsonObject payload) {
+        int amount = intValue(payload, "amount", 4);
+        if (amount < 1 || amount > 20) return error("invalid_food_amount");
+        int before = player.getFoodData().getFoodLevel();
+        player.getFoodData().eat(amount, 0.5F);
+        int restored = player.getFoodData().getFoodLevel() - before;
+        WorldEventLog.add("director_action", "Restored " + restored + " food points to " + player.getGameProfile().getName());
+        JsonObject result = ok("feed_player");
+        result.addProperty("requested", amount);
+        result.addProperty("restored", restored);
+        result.addProperty("food", player.getFoodData().getFoodLevel());
         return result;
     }
 
@@ -360,12 +568,16 @@ public final class BridgeServer {
     }
 
     private static String stringValue(JsonObject object, String key, String fallback) {
-        return object.has(key) && object.get(key).isJsonPrimitive() ? object.get(key).getAsString() : fallback;
+        return object.has(key) && object.get(key).isJsonPrimitive()
+                && object.get(key).getAsJsonPrimitive().isString()
+                ? object.get(key).getAsString() : fallback;
     }
 
     private static int intValue(JsonObject object, String key, int fallback) {
         try {
-            return object.has(key) ? object.get(key).getAsInt() : fallback;
+            if (!object.has(key) || !object.get(key).isJsonPrimitive()
+                    || !object.get(key).getAsJsonPrimitive().isNumber()) return fallback;
+            return object.get(key).getAsInt();
         } catch (Exception ignored) {
             return fallback;
         }
@@ -389,7 +601,10 @@ public final class BridgeServer {
         byte[] bytes = GSON.toJson(body).getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
         exchange.getResponseHeaders().set("Cache-Control", "no-store");
-        exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "http://127.0.0.1");
+        exchange.getResponseHeaders().set("Pragma", "no-cache");
+        exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        exchange.getResponseHeaders().set("X-Frame-Options", "DENY");
+        exchange.getResponseHeaders().set("Referrer-Policy", "no-referrer");
         exchange.sendResponseHeaders(status, bytes.length);
         exchange.getResponseBody().write(bytes);
     }
