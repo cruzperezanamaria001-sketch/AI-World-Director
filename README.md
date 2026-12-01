@@ -30,6 +30,8 @@ From `minecraft-mod/`:
 gradle build --no-daemon
 ```
 
+The Forge build runs the JUnit 5 event-history tests as part of `gradle build`.
+
 From `mcp-plugin/`:
 
 ```bash
