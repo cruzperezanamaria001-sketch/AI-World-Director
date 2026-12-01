@@ -15,12 +15,12 @@ Runs inside the integrated or dedicated Minecraft server.
 Responsibilities:
 - Observe server-side player and world state.
 - Track recent gameplay events through Forge events and controlled tick sampling.
-- Expose player vitals, experience, armor, inventory, offhand, game mode, dimension, position, world time, weather, difficulty, spawn point, and world-border information.
+- Expose player vitals, experience, armor, inventory, offhand, game mode, dimension, position, online-player roster, nearby entities, block inspection, world time, weather, difficulty, spawn point, and world-border information.
 - Maintain an outbound authenticated connection to the relay service (planned).
 - Receive validated director actions from the relay and schedule mutations on the Minecraft server thread.
 - Return authoritative action results and maintain a bounded event history.
 
-The current local prototype exposes a loopback-only HTTP bridge for development. It has request validation, local rate limiting, per-session IDs, bounded action-result caching, and six allowlisted actions. It is not yet a production relay client.
+The current local prototype exposes a loopback-only HTTP bridge for development, including safe teleport and game-mode changes that can target a player by exact online name or UUID. It has request validation, local rate limiting, per-session IDs, bounded action-result caching, and eight bounded actions. It is not yet a production relay client.
 
 ### 2. Hosted MCP server
 
@@ -59,7 +59,7 @@ This provides the public server URL ChatGPT needs without exposing the player's 
 - Uses per-world-session IDs; action requests may include the ID to reject stale commands.
 - Caches up to 256 successful action results and rejects action-ID reuse with a different request body.
 - Executes player/world snapshots and game mutations on the Minecraft server thread.
-- Exposes bounded event history and structured status responses.
+- Exposes bounded event history, online-player roster, nearby-entity snapshots, block inspection, and structured status responses.
 - Shuts down its HTTP executor when the Minecraft server stops.
 
 ## OAuth and identity
