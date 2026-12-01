@@ -339,7 +339,6 @@ public final class BridgeServer {
             result.addProperty("day", Math.floorDiv(level.getDayTime(), 24000L));
             result.addProperty("raining", level.isRaining());
             result.addProperty("thundering", level.isThundering());
-            result.addProperty("rain_time", level.getLevelData().getClearWeatherTime());
             result.addProperty("online_players", server.getPlayerList().getPlayers().size());
             result.addProperty("dimension", level.dimension().location().toString());
             result.addProperty("difficulty", level.getDifficulty().getKey());
