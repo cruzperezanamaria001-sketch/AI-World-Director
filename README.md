@@ -38,4 +38,4 @@ npm run typecheck
 npm run build
 ```
 
-See [Architecture](docs/ARCHITECTURE.md), [Protocol](docs/PROTOCOL.md), and [MCP plugin README](mcp-plugin/README.md).
+See [Architecture](docs/ARCHITECTURE.md), [Protocol](docs/PROTOCOL.md), [Local bridge testing](docs/LOCAL_BRIDGE_TESTING.md), and [MCP plugin README](mcp-plugin/README.md). A successful GitHub Actions build also publishes the Forge JAR as a 14-day workflow artifact.
