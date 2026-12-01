@@ -30,8 +30,8 @@ The Forge 1.20.1 prototype binds only to `127.0.0.1:38765`.
 - `GET /v1/world` — session ID, world/day time, weather, difficulty, spawn point, border size, and online player count.
 - `GET /v1/events?limit=50` — recent event history; limit is clamped to 1–200.
 - `GET /v1/entities?radius=24&limit=50` — nearby entities in the active player's dimension, sorted nearest-first; radius is clamped to 1–64 blocks and results to 1–100.
-- `GET /v1/blocks` — inspect the block at the active player's feet; optional `x`, `y`, and `z` inspect a loaded block within 32 blocks.
-- `GET /v1/players` — list all online players with UUID, health, food, experience, game mode, dimension, and position. Returns block/state/fluid IDs, light, solidity, block-entity flag, and destroy speed.
+- `GET /v1/blocks` — inspect the block at the active player's feet; optional `x`, `y`, and `z` inspect a loaded block within 32 blocks. Returns block/state/fluid IDs, light, solidity, block-entity flag, and destroy speed.
+- `GET /v1/players` — list all online players with UUID, health, food, experience, game mode, dimension, and position.
 - `POST /v1/actions` — validated game action; requires JSON and bearer token.
 
 All routes except health require the locally generated token in `config/aiworlddirector.token`. The bridge applies a 120-request-per-minute process-wide limit and rejects oversized or malformed JSON requests. The local bridge is for development only; it is not the hosted MCP relay.
