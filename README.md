@@ -10,7 +10,7 @@ AI World Director is a Minecraft Forge 1.20.1 project where ChatGPT acts as a wo
 
 ## Current prototype
 
-The Forge mod exposes a loopback-only development bridge on `127.0.0.1:38765`. It provides player/world snapshots, recent events, and seven bounded actions: spawn entity, give item, set time, set weather, heal player, feed player, and safe teleport. The bridge also exposes nearby-entity and block-inspection endpoints.
+The Forge mod exposes a loopback-only development bridge on `127.0.0.1:38765`. It provides player/world snapshots, recent events, and eight bounded actions: spawn entity, give item, set time, set weather, heal player, feed player, safe teleport, and controlled game-mode changes. The bridge also exposes nearby-entity, block-inspection, and online-player endpoints.
 
 The bridge validates JSON requests, limits request size and request rate, uses a local bearer token, tracks world-session IDs, rejects stale-session actions, and deduplicates successful action IDs in memory.
 
