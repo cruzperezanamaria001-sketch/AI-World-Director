@@ -29,6 +29,8 @@ The Forge 1.20.1 prototype binds only to `127.0.0.1:38765`.
 - `GET /v1/player` — player vitals, position, dimension, game mode, armor, experience, inventory, and offhand.
 - `GET /v1/world` — session ID, world/day time, weather, difficulty, spawn point, border size, and online player count.
 - `GET /v1/events?limit=50` — recent event history; limit is clamped to 1–200.
+- `GET /v1/entities?radius=24&limit=50` — nearby entities in the active player's dimension, sorted nearest-first; radius is clamped to 1–64 blocks and results to 1–100.
+- `GET /v1/blocks` — inspect the block at the active player's feet; optional `x`, `y`, and `z` inspect a loaded block within 32 blocks. Returns block/state/fluid IDs, light, solidity, block-entity flag, and destroy speed.
 - `POST /v1/actions` — validated game action; requires JSON and bearer token.
 
 All routes except health require the locally generated token in `config/aiworlddirector.token`. The bridge applies a 120-request-per-minute process-wide limit and rejects oversized or malformed JSON requests. The local bridge is for development only; it is not the hosted MCP relay.
@@ -60,6 +62,7 @@ The same `action_id` must always be reused with the exact same request body. Reu
 - `set_weather` — clear, rain, or thunder; duration 20–24,000 ticks.
 - `heal_player` — restore 1–20 health points.
 - `feed_player` — restore 1–20 food points.
+- `teleport_player` — move the active player to a safe, loaded, same-dimension location within 128 blocks; requires solid ground, no fluid, no collision, and world-border validation.
 
 The mod schedules world mutations and world/player snapshots on the Minecraft server thread. Action results distinguish success from validation, session, timeout, and server-readiness errors.
 
@@ -74,6 +77,7 @@ The mod schedules world mutations and world/player snapshots on the Minecraft se
 - `429`: local request limit exceeded.
 - `503`: server or player not ready.
 - `504`: action execution timed out.
+- `400`: invalid or unsafe block/teleport coordinates.
 
 Responses use `Cache-Control: no-store`, security headers, and a per-request `X-Request-Id`.
 
