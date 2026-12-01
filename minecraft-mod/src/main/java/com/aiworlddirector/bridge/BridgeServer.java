@@ -71,6 +71,7 @@ public final class BridgeServer {
         sessionId = UUID.randomUUID().toString();
         ACTION_RESULTS.clear();
         ACTION_FINGERPRINTS.clear();
+        WorldEventLog.reset();
         RATE_WINDOW_START.set(System.currentTimeMillis());
         RATE_REQUESTS.set(0);
         try {
