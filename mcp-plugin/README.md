@@ -14,7 +14,7 @@ The player's PC does not need a public inbound port or router port-forwarding. A
 
 ## Current implementation status
 
-The Node/TypeScript service currently provides a health endpoint and deliberately returns HTTP 503 from `/mcp`. Do not connect a public client or describe this scaffold as a functioning MCP server until OAuth discovery/token validation, the MCP transport, and the relay are implemented and tested.
+The Node/TypeScript service currently provides `/health` (process health) and `/ready` (HTTP 503 until dependencies are configured), and deliberately returns HTTP 503 from `/mcp`. Do not connect a public client or describe this scaffold as a functioning MCP server until OAuth discovery/token validation, the MCP transport, and the relay are implemented and tested.
 
 ## Planned tools
 
