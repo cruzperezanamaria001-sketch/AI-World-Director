@@ -8,6 +8,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.AgeableMob;
@@ -659,6 +660,7 @@ public final class BridgeServer {
                     case "heal_player" -> player == null ? error(playerError) : healPlayer(player, payload);
                     case "feed_player" -> player == null ? error(playerError) : feedPlayer(player, payload);
                     case "teleport_player" -> player == null ? error(playerError) : teleportPlayer(player, payload);
+                    case "set_gamemode" -> player == null ? error(playerError) : setGameMode(player, payload);
                     default -> error("unsupported_action");
                 };
                 future.complete(result);
@@ -672,7 +674,10 @@ public final class BridgeServer {
 
     private static JsonObject spawnEntities(ServerPlayer player, JsonObject payload) {
         String id = stringValue(payload, "entity", "minecraft:zombie");
-        if (!List.of("minecraft:zombie", "minecraft:skeleton", "minecraft:creeper").contains(id)) {
+        if (!List.of("minecraft:zombie", "minecraft:skeleton", "minecraft:creeper",
+                "minecraft:spider", "minecraft:enderman", "minecraft:witch", "minecraft:slime",
+                "minecraft:cow", "minecraft:sheep", "minecraft:pig", "minecraft:chicken",
+                "minecraft:villager", "minecraft:wolf", "minecraft:cat", "minecraft:iron_golem").contains(id)) {
             return error("entity_not_allowed");
         }
         int count = intValue(payload, "count", 1);
@@ -763,6 +768,26 @@ public final class BridgeServer {
         return result;
     }
 
+
+
+    private static JsonObject setGameMode(ServerPlayer player, JsonObject payload) {
+        String value = stringValue(payload, "value", "survival").toLowerCase(Locale.ROOT);
+        GameType mode = switch (value) {
+            case "survival" -> GameType.SURVIVAL;
+            case "creative" -> GameType.CREATIVE;
+            case "adventure" -> GameType.ADVENTURE;
+            case "spectator" -> GameType.SPECTATOR;
+            default -> null;
+        };
+        if (mode == null) return error("invalid_game_mode");
+        player.setGameMode(mode);
+        WorldEventLog.add("director_action", "Changed " + player.getGameProfile().getName()
+                + " game mode to " + value);
+        JsonObject result = ok("set_gamemode");
+        result.addProperty("player", player.getGameProfile().getName());
+        result.addProperty("game_mode", value);
+        return result;
+    }
 
     private static JsonObject teleportPlayer(ServerPlayer player, JsonObject payload) {
         double x = doubleValue(payload, "x", Double.NaN);
