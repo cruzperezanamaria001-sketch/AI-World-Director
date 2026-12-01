@@ -415,7 +415,12 @@ public final class BridgeServer {
         }
 
         if (owner) {
-            CompletableFuture<JsonObject> execution = executeActionOnce(request);
+            CompletableFuture<JsonObject> execution;
+            try {
+                execution = executeActionOnce(request);
+            } catch (RuntimeException rejected) {
+                execution = CompletableFuture.completedFuture(error("server_not_ready"));
+            }
             CompletableFuture<JsonObject> sharedResult = pending;
             execution.whenComplete((result, failure) -> {
                 JsonObject resolved = failure == null && result != null ? result : error("action_failed");
