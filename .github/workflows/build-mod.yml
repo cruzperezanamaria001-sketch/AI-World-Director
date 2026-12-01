@@ -1,19 +1,29 @@
-name: Build Forge mod
+name: Build Forge mod and MCP plugin
 
 on:
   push:
     paths:
       - "minecraft-mod/**"
+      - "mcp-plugin/**"
       - ".github/workflows/build-mod.yml"
   pull_request:
     paths:
       - "minecraft-mod/**"
+      - "mcp-plugin/**"
       - ".github/workflows/build-mod.yml"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build:
+  build-mod:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: minecraft-mod
@@ -28,5 +38,31 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.8"
-      - name: Build
+      - name: Build Forge mod
         run: gradle build --no-daemon
+      - name: Upload Forge mod artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aiworlddirector-forge-1.20.1
+          path: minecraft-mod/build/libs/*.jar
+          if-no-files-found: error
+          retention-days: 14
+
+  mcp-plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: mcp-plugin
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install dependencies
+        run: npm install --no-package-lock
+      - name: Type-check MCP plugin
+        run: npm run typecheck
+      - name: Build MCP plugin
+        run: npm run build

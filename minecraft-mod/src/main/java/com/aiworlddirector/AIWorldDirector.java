@@ -4,6 +4,8 @@ import com.aiworlddirector.bridge.BridgeServer;
 import com.aiworlddirector.events.WorldEventLog;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
+import net.minecraftforge.event.entity.living.LivingHurtEvent;
+import net.minecraftforge.event.level.BlockEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
@@ -35,6 +37,48 @@ public class AIWorldDirector {
     @SubscribeEvent
     public void onPlayerLogin(PlayerEvent.PlayerLoggedInEvent event) {
         WorldEventLog.add("player_login", event.getEntity().getGameProfile().getName() + " joined the world");
+    }
+
+    @SubscribeEvent
+    public void onPlayerLogout(PlayerEvent.PlayerLoggedOutEvent event) {
+        WorldEventLog.add("player_logout", event.getEntity().getGameProfile().getName() + " left the world");
+    }
+
+    @SubscribeEvent
+    public void onPlayerRespawn(PlayerEvent.PlayerRespawnEvent event) {
+        WorldEventLog.add("player_respawn", event.getEntity().getGameProfile().getName() + " respawned");
+    }
+
+    @SubscribeEvent
+    public void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
+        String player = event.getEntity().getGameProfile().getName();
+        WorldEventLog.add("player_dimension_change", player + " moved from "
+                + event.getFrom().location() + " to " + event.getTo().location());
+    }
+
+    @SubscribeEvent
+    public void onPlayerHurt(LivingHurtEvent event) {
+        if (event.getEntity() instanceof net.minecraft.world.entity.player.Player player) {
+            WorldEventLog.add("player_hurt", player.getName().getString() + " took "
+                    + String.format(java.util.Locale.ROOT, "%.1f", event.getAmount()) + " damage");
+        }
+    }
+
+    @SubscribeEvent
+    public void onBlockBroken(BlockEvent.BreakEvent event) {
+        String block = event.getState().getBlock().getDescriptionId();
+        String player = event.getPlayer().getName().getString();
+        WorldEventLog.add("block_broken", player + " broke " + block + " at "
+                + event.getPos().getX() + ", " + event.getPos().getY() + ", " + event.getPos().getZ());
+    }
+
+    @SubscribeEvent
+    public void onBlockPlaced(BlockEvent.EntityPlaceEvent event) {
+        if (event.getEntity() != null) {
+            WorldEventLog.add("block_placed", event.getEntity().getName().getString() + " placed "
+                    + event.getState().getBlock().getDescriptionId() + " at "
+                    + event.getPos().getX() + ", " + event.getPos().getY() + ", " + event.getPos().getZ());
+        }
     }
 
     @SubscribeEvent
