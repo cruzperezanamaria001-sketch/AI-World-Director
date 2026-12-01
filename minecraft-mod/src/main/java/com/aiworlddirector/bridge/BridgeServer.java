@@ -420,16 +420,18 @@ public final class BridgeServer {
             execution.whenComplete((result, failure) -> {
                 JsonObject resolved = failure == null && result != null ? result : error("action_failed");
                 synchronized (ACTION_RESULTS) {
-                    ACTION_IN_FLIGHT.remove(actionId);
-                    if (resolved.has("ok") && resolved.get("ok").getAsBoolean()) {
-                        ACTION_RESULTS.put(actionId, resolved.deepCopy());
-                        while (ACTION_RESULTS.size() > MAX_CACHED_ACTIONS) {
-                            String oldest = ACTION_RESULTS.keySet().iterator().next();
-                            ACTION_RESULTS.remove(oldest);
-                            ACTION_FINGERPRINTS.remove(oldest);
+                    if (ACTION_IN_FLIGHT.get(actionId) == sharedResult) {
+                        ACTION_IN_FLIGHT.remove(actionId);
+                        if (resolved.has("ok") && resolved.get("ok").getAsBoolean()) {
+                            ACTION_RESULTS.put(actionId, resolved.deepCopy());
+                            while (ACTION_RESULTS.size() > MAX_CACHED_ACTIONS) {
+                                String oldest = ACTION_RESULTS.keySet().iterator().next();
+                                ACTION_RESULTS.remove(oldest);
+                                ACTION_FINGERPRINTS.remove(oldest);
+                            }
+                        } else {
+                            ACTION_FINGERPRINTS.remove(actionId);
                         }
-                    } else {
-                        ACTION_FINGERPRINTS.remove(actionId);
                     }
                 }
                 sharedResult.complete(resolved);
