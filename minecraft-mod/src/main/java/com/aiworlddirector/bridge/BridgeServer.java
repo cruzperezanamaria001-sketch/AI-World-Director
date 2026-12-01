@@ -35,6 +35,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.Base64;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -425,7 +426,7 @@ public final class BridgeServer {
             ServerLevel level = (ServerLevel) player.level();
             AABB area = player.getBoundingBox().inflate(radius);
             JsonArray entities = new JsonArray();
-            List<Entity> nearby = level.getEntities(player, area, Entity::isAlive);
+            List<Entity> nearby = new ArrayList<>(level.getEntities(player, area, Entity::isAlive));
             nearby.sort(java.util.Comparator.comparingDouble(player::distanceTo));
             int count = 0;
             for (Entity entity : nearby) {
