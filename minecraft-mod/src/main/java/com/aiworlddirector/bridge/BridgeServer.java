@@ -278,8 +278,21 @@ public final class BridgeServer {
         ResourceLocation key = ResourceLocation.tryParse(id);
         Item item = key == null ? null : ForgeRegistries.ITEMS.getValue(key);
         if (item == null || item == net.minecraft.world.item.Items.AIR) return error("unknown_item");
-        boolean added = player.getInventory().add(new ItemStack(item, count));
-        if (!added) return error("inventory_full");
+        int capacity = 0;
+        for (ItemStack slot : player.getInventory().items) {
+            if (slot.isEmpty()) {
+                capacity += item.getMaxStackSize();
+            } else if (ItemStack.isSameItemSameTags(slot, new ItemStack(item))) {
+                capacity += Math.max(0, slot.getMaxStackSize() - slot.getCount());
+            }
+            if (capacity >= count) break;
+        }
+        if (capacity < count) return error("inventory_full");
+
+        ItemStack reward = new ItemStack(item, count);
+        if (!player.getInventory().add(reward) || !reward.isEmpty()) {
+            return error("inventory_insert_failed");
+        }
         WorldEventLog.add("director_reward", "Gave " + count + " " + id);
         JsonObject result = ok("give_item");
         result.addProperty("item", id);
@@ -298,7 +311,10 @@ public final class BridgeServer {
             default -> -1L;
         };
         if (time < 0) return error("invalid_time_value");
-        server.overworld().setDayTime(time);
+        ServerLevel level = server.overworld();
+        long currentDayTime = level.getDayTime();
+        long dayStart = Math.floorDiv(currentDayTime, 24000L) * 24000L;
+        level.setDayTime(dayStart + time);
         WorldEventLog.add("director_action", "Changed time to " + value);
         return ok("set_time");
     }
