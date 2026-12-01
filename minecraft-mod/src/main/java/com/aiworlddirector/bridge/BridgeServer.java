@@ -43,6 +43,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 public final class BridgeServer {
     private static final Gson GSON = new Gson();
@@ -154,8 +155,7 @@ public final class BridgeServer {
                 health.addProperty("service", "ai-world-director-local-bridge");
                 health.addProperty("protocol_version", "1");
                 health.addProperty("session_id", sessionId == null ? "" : sessionId);
-                health.addProperty("player_online", minecraftServer != null
-                        && !minecraftServer.getPlayerList().getPlayers().isEmpty());
+                health.addProperty("server_started", minecraftServer != null);
                 respond(exchange, minecraftServer == null ? 503 : 200, health);
                 return;
             }
@@ -284,67 +284,86 @@ public final class BridgeServer {
     private static JsonObject playerStatus() {
         MinecraftServer server = minecraftServer;
         if (server == null) return error("server_not_ready");
-        ServerPlayer player = firstPlayer(server);
-        if (player == null) return error("no_player_online");
-        JsonObject result = ok("player_status");
-        result.addProperty("session_id", sessionId);
-        result.addProperty("name", player.getGameProfile().getName());
-        result.addProperty("health", player.getHealth());
-        result.addProperty("max_health", player.getMaxHealth());
-        result.addProperty("food", player.getFoodData().getFoodLevel());
-        result.addProperty("saturation", player.getFoodData().getSaturationLevel());
-        result.addProperty("experience_level", player.experienceLevel);
-        result.addProperty("experience_progress", player.experienceProgress);
-        result.addProperty("armor", player.getArmorValue());
-        result.addProperty("on_ground", player.onGround());
-        result.addProperty("x", player.getX());
-        result.addProperty("y", player.getY());
-        result.addProperty("z", player.getZ());
-        result.addProperty("dimension", player.level().dimension().location().toString());
-        result.addProperty("game_mode", server.getPlayerList().getPlayer(player.getUUID()) == null
-                ? "unknown" : server.getPlayerList().getPlayer(player.getUUID()).gameMode.getGameModeForPlayer().getName());
-        JsonArray inventory = new JsonArray();
-        for (ItemStack stack : player.getInventory().items) {
-            if (!stack.isEmpty()) {
-                JsonObject item = new JsonObject();
-                ResourceLocation itemKey = ForgeRegistries.ITEMS.getKey(stack.getItem());
-                item.addProperty("id", itemKey == null ? "unknown" : itemKey.toString());
-                item.addProperty("count", stack.getCount());
-                inventory.add(item);
+        return onServerThread(server, () -> {
+            ServerPlayer player = firstPlayer(server);
+            if (player == null) return error("no_player_online");
+            JsonObject result = ok("player_status");
+            result.addProperty("session_id", sessionId);
+            result.addProperty("name", player.getGameProfile().getName());
+            result.addProperty("health", player.getHealth());
+            result.addProperty("max_health", player.getMaxHealth());
+            result.addProperty("food", player.getFoodData().getFoodLevel());
+            result.addProperty("saturation", player.getFoodData().getSaturationLevel());
+            result.addProperty("experience_level", player.experienceLevel);
+            result.addProperty("experience_progress", player.experienceProgress);
+            result.addProperty("armor", player.getArmorValue());
+            result.addProperty("on_ground", player.onGround());
+            result.addProperty("x", player.getX());
+            result.addProperty("y", player.getY());
+            result.addProperty("z", player.getZ());
+            result.addProperty("dimension", player.level().dimension().location().toString());
+            result.addProperty("game_mode", player.gameMode.getGameModeForPlayer().getName());
+            JsonArray inventory = new JsonArray();
+            for (ItemStack stack : player.getInventory().items) {
+                if (!stack.isEmpty()) {
+                    JsonObject item = new JsonObject();
+                    ResourceLocation itemKey = ForgeRegistries.ITEMS.getKey(stack.getItem());
+                    item.addProperty("id", itemKey == null ? "unknown" : itemKey.toString());
+                    item.addProperty("count", stack.getCount());
+                    inventory.add(item);
+                }
             }
-        }
-        result.add("inventory", inventory);
-        ItemStack offhand = player.getOffhandItem();
-        if (!offhand.isEmpty()) {
-            JsonObject held = new JsonObject();
-            ResourceLocation key = ForgeRegistries.ITEMS.getKey(offhand.getItem());
-            held.addProperty("id", key == null ? "unknown" : key.toString());
-            held.addProperty("count", offhand.getCount());
-            result.add("offhand", held);
-        }
-        return result;
+            result.add("inventory", inventory);
+            ItemStack offhand = player.getOffhandItem();
+            if (!offhand.isEmpty()) {
+                JsonObject held = new JsonObject();
+                ResourceLocation key = ForgeRegistries.ITEMS.getKey(offhand.getItem());
+                held.addProperty("id", key == null ? "unknown" : key.toString());
+                held.addProperty("count", offhand.getCount());
+                result.add("offhand", held);
+            }
+            return result;
+        });
     }
 
     private static JsonObject worldStatus() {
         MinecraftServer server = minecraftServer;
         if (server == null) return error("server_not_ready");
-        ServerLevel level = server.overworld();
-        JsonObject result = ok("world_status");
-        result.addProperty("session_id", sessionId);
-        result.addProperty("day_time", level.getDayTime());
-        result.addProperty("game_time", level.getGameTime());
-        result.addProperty("day", Math.floorDiv(level.getDayTime(), 24000L));
-        result.addProperty("raining", level.isRaining());
-        result.addProperty("thundering", level.isThundering());
-        result.addProperty("rain_time", level.getLevelData().getClearWeatherTime());
-        result.addProperty("online_players", server.getPlayerList().getPlayers().size());
-        result.addProperty("dimension", level.dimension().location().toString());
-        result.addProperty("difficulty", level.getDifficulty().getKey());
-        result.addProperty("spawn_x", level.getSharedSpawnPos().getX());
-        result.addProperty("spawn_y", level.getSharedSpawnPos().getY());
-        result.addProperty("spawn_z", level.getSharedSpawnPos().getZ());
-        result.addProperty("world_border_size", level.getWorldBorder().getSize());
-        return result;
+        return onServerThread(server, () -> {
+            ServerLevel level = server.overworld();
+            JsonObject result = ok("world_status");
+            result.addProperty("session_id", sessionId);
+            result.addProperty("day_time", level.getDayTime());
+            result.addProperty("game_time", level.getGameTime());
+            result.addProperty("day", Math.floorDiv(level.getDayTime(), 24000L));
+            result.addProperty("raining", level.isRaining());
+            result.addProperty("thundering", level.isThundering());
+            result.addProperty("rain_time", level.getLevelData().getClearWeatherTime());
+            result.addProperty("online_players", server.getPlayerList().getPlayers().size());
+            result.addProperty("dimension", level.dimension().location().toString());
+            result.addProperty("difficulty", level.getDifficulty().getKey());
+            result.addProperty("spawn_x", level.getSharedSpawnPos().getX());
+            result.addProperty("spawn_y", level.getSharedSpawnPos().getY());
+            result.addProperty("spawn_z", level.getSharedSpawnPos().getZ());
+            result.addProperty("world_border_size", level.getWorldBorder().getSize());
+            return result;
+        });
+    }
+
+    private static JsonObject onServerThread(MinecraftServer server, Supplier<JsonObject> supplier) {
+        CompletableFuture<JsonObject> future = new CompletableFuture<>();
+        server.execute(() -> {
+            try {
+                future.complete(supplier.get());
+            } catch (Exception exception) {
+                future.complete(error("snapshot_failed"));
+            }
+        });
+        try {
+            return future.get(5, TimeUnit.SECONDS);
+        } catch (Exception exception) {
+            return error("snapshot_timeout");
+        }
     }
 
     private static JsonObject eventsStatus(int limit) {
