@@ -54,6 +54,7 @@ public final class BridgeServer {
     public static synchronized void start(MinecraftServer server) {
         if (httpServer != null) return;
         minecraftServer = server;
+        ACTION_RESULTS.clear();
         try {
             token = loadOrCreateToken();
             HttpServer instance = HttpServer.create(new InetSocketAddress("127.0.0.1", PORT), 0);
@@ -77,6 +78,7 @@ public final class BridgeServer {
         HttpServer current = httpServer;
         httpServer = null;
         minecraftServer = null;
+        ACTION_RESULTS.clear();
         if (current != null) current.stop(0);
     }
 
