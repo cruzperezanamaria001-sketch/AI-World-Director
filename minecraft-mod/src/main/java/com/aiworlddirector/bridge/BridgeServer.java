@@ -27,9 +27,12 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.List;
+import java.util.Set;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
@@ -76,14 +79,32 @@ public final class BridgeServer {
     private static String loadOrCreateToken() throws IOException {
         Path path = FMLPaths.CONFIGDIR.get().resolve("aiworlddirector.token");
         if (Files.exists(path)) {
-            return Files.readString(path, StandardCharsets.UTF_8).trim();
+            String existing = Files.readString(path, StandardCharsets.UTF_8).trim();
+            if (existing.isEmpty()) {
+                throw new IOException("Bridge token file is empty; remove config/aiworlddirector.token to generate a new token.");
+            }
+            restrictTokenFilePermissions(path);
+            return existing;
         }
         byte[] bytes = new byte[32];
         new SecureRandom().nextBytes(bytes);
         String generated = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
         Files.createDirectories(path.getParent());
         Files.writeString(path, generated, StandardCharsets.UTF_8);
+        restrictTokenFilePermissions(path);
         return generated;
+    }
+
+    private static void restrictTokenFilePermissions(Path path) throws IOException {
+        try {
+            Files.setPosixFilePermissions(path, Set.of(
+                    PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE
+            ));
+        } catch (UnsupportedOperationException ignored) {
+            // Windows filesystems do not expose POSIX permissions. The token remains
+            // inside the user's Minecraft config directory.
+        }
     }
 
     private static void handle(HttpExchange exchange) throws IOException {
@@ -126,7 +147,11 @@ public final class BridgeServer {
 
     private static boolean authorized(HttpExchange exchange) {
         String header = exchange.getRequestHeaders().getFirst("Authorization");
-        return header != null && header.equals("Bearer " + token) && token != null;
+        String currentToken = token;
+        if (header == null || currentToken == null || currentToken.isEmpty()) return false;
+        byte[] supplied = header.getBytes(StandardCharsets.UTF_8);
+        byte[] expected = ("Bearer " + currentToken).getBytes(StandardCharsets.UTF_8);
+        return MessageDigest.isEqual(supplied, expected);
     }
 
     private static JsonObject playerStatus() {
