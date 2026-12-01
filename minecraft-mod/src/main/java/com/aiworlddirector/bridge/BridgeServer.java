@@ -10,6 +10,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.AgeableMob;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
@@ -180,7 +181,7 @@ public final class BridgeServer {
             }
 
             if ("/v1/player".equals(path) || "/v1/world".equals(path) || "/v1/events".equals(path)
-                    || "/v1/entities".equals(path) || "/v1/blocks".equals(path) || "/v1/actions".equals(path)) {
+                    || "/v1/entities".equals(path) || "/v1/blocks".equals(path) || "/v1/players".equals(path) || "/v1/actions".equals(path)) {
                 boolean allowedMethod = ("/v1/actions".equals(path) && "POST".equals(method))
                         || (!"/v1/actions".equals(path) && "GET".equals(method));
                 if (!allowedMethod) {
@@ -204,6 +205,9 @@ public final class BridgeServer {
             } else if ("GET".equals(method) && "/v1/blocks".equals(path)) {
                 JsonObject result = blockStatus(exchange);
                 respond(exchange, result.get("ok").getAsBoolean() ? 200 : 400, result);
+            } else if ("GET".equals(method) && "/v1/players".equals(path)) {
+                JsonObject result = playersStatus();
+                respond(exchange, result.get("ok").getAsBoolean() ? 200 : 503, result);
             } else if ("POST".equals(method) && "/v1/actions".equals(path)) {
                 String contentType = exchange.getRequestHeaders().getFirst("Content-Type");
                 if (contentType == null || !contentType.toLowerCase(Locale.ROOT).startsWith("application/json")) {
@@ -444,7 +448,7 @@ public final class BridgeServer {
                 if (entity instanceof LivingEntity living) {
                     entry.addProperty("health", living.getHealth());
                     entry.addProperty("max_health", living.getMaxHealth());
-                    entry.addProperty("is_baby", living.isBaby());
+                    if (entity instanceof AgeableMob ageable) entry.addProperty("is_baby", ageable.isBaby());
                 }
                 entities.add(entry);
             }
@@ -505,6 +509,46 @@ public final class BridgeServer {
             result.addProperty("destroy_speed", state.getDestroySpeed(level, pos));
             return result;
         });
+    }
+
+
+    private static JsonObject playersStatus() {
+        MinecraftServer server = minecraftServer;
+        if (server == null) return error("server_not_ready");
+        return onServerThread(server, () -> {
+            JsonArray players = new JsonArray();
+            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                JsonObject entry = new JsonObject();
+                entry.addProperty("uuid", player.getUUID().toString());
+                entry.addProperty("name", player.getGameProfile().getName());
+                entry.addProperty("health", player.getHealth());
+                entry.addProperty("food", player.getFoodData().getFoodLevel());
+                entry.addProperty("experience_level", player.experienceLevel);
+                entry.addProperty("game_mode", player.gameMode.getGameModeForPlayer().getName());
+                entry.addProperty("dimension", player.level().dimension().location().toString());
+                entry.addProperty("x", player.getX());
+                entry.addProperty("y", player.getY());
+                entry.addProperty("z", player.getZ());
+                players.add(entry);
+            }
+            JsonObject result = ok("online_players");
+            result.addProperty("session_id", sessionId);
+            result.addProperty("count", players.size());
+            result.add("players", players);
+            return result;
+        });
+    }
+
+    private static ServerPlayer targetPlayer(MinecraftServer server, JsonObject payload) {
+        if (!payload.has("player")) return firstPlayer(server);
+        if (!payload.get("player").isJsonPrimitive()
+                || !payload.get("player").getAsJsonPrimitive().isString()) return null;
+        String target = payload.get("player").getAsString();
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            if (player.getGameProfile().getName().equalsIgnoreCase(target)
+                    || player.getUUID().toString().equalsIgnoreCase(target)) return player;
+        }
+        return null;
     }
 
     private static JsonObject executeAction(JsonObject request) throws Exception {
@@ -604,15 +648,17 @@ public final class BridgeServer {
         CompletableFuture<JsonObject> future = new CompletableFuture<>();
         server.execute(() -> {
             try {
-                ServerPlayer player = firstPlayer(server);
+                ServerPlayer player = targetPlayer(server, payload);
+                boolean targetSpecified = payload.has("player");
+                String playerError = targetSpecified ? "target_player_not_found" : "no_player_online";
                 JsonObject result = switch (type) {
                     case "set_time" -> setTime(server, payload);
                     case "set_weather" -> setWeather(server, payload);
-                    case "spawn_entity" -> player == null ? error("no_player_online") : spawnEntities(player, payload);
-                    case "give_item" -> player == null ? error("no_player_online") : giveItem(player, payload);
-                    case "heal_player" -> player == null ? error("no_player_online") : healPlayer(player, payload);
-                    case "feed_player" -> player == null ? error("no_player_online") : feedPlayer(player, payload);
-                    case "teleport_player" -> player == null ? error("no_player_online") : teleportPlayer(player, payload);
+                    case "spawn_entity" -> player == null ? error(playerError) : spawnEntities(player, payload);
+                    case "give_item" -> player == null ? error(playerError) : giveItem(player, payload);
+                    case "heal_player" -> player == null ? error(playerError) : healPlayer(player, payload);
+                    case "feed_player" -> player == null ? error(playerError) : feedPlayer(player, payload);
+                    case "teleport_player" -> player == null ? error(playerError) : teleportPlayer(player, payload);
                     default -> error("unsupported_action");
                 };
                 future.complete(result);
