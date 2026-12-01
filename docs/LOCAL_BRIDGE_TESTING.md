@@ -25,6 +25,7 @@ $World = Invoke-RestMethod "$Base/v1/world" -Headers $Headers
 Invoke-RestMethod "$Base/v1/events?limit=25" -Headers $Headers
 Invoke-RestMethod "$Base/v1/entities?radius=24&limit=50" -Headers $Headers
 Invoke-RestMethod "$Base/v1/blocks" -Headers $Headers
+Invoke-RestMethod "$Base/v1/players" -Headers $Headers
 # Inspect a specific nearby block (within 32 blocks)
 Invoke-RestMethod "$Base/v1/blocks?x=10&y=64&z=10" -Headers $Headers
 ```
@@ -59,6 +60,8 @@ Change `type` and `payload` as follows:
 { "type": "heal_player", "payload": { "amount": 6 } }
 { "type": "feed_player", "payload": { "amount": 6 } }
 { "type": "teleport_player", "payload": { "x": 120, "y": 65, "z": -40 } }
+{ "type": "set_gamemode", "payload": { "value": "survival" } }
+{ "type": "set_gamemode", "payload": { "player": "PlayerName", "value": "adventure" } }
 ```
 
 Wrap each example in the same outer object with a fresh `action_id` and the current `session_id`.
@@ -69,6 +72,8 @@ Wrap each example in the same outer object with a fresh `action_id` and the curr
 - Action requests must use `application/json`.
 - The bridge limits traffic to 120 requests per minute.
 - Unknown methods and malformed JSON are rejected.
+- Player-specific actions accept an optional `player` field with an online player's exact name or UUID.
+- `set_gamemode` accepts only survival, adventure, creative, or spectator.
 - `teleport_player` accepts only safe, loaded ground within 128 blocks; water, blocked destinations, unloaded chunks, and positions outside the world border are rejected.
 - Nearby entity results are limited to 100 and radius is clamped to 1–64 blocks.
 - Block inspection is limited to loaded positions within 32 blocks.
