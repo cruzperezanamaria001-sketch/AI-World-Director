@@ -23,6 +23,10 @@ Invoke-RestMethod "$Base/health"
 Invoke-RestMethod "$Base/v1/player" -Headers $Headers
 $World = Invoke-RestMethod "$Base/v1/world" -Headers $Headers
 Invoke-RestMethod "$Base/v1/events?limit=25" -Headers $Headers
+Invoke-RestMethod "$Base/v1/entities?radius=24&limit=50" -Headers $Headers
+Invoke-RestMethod "$Base/v1/blocks" -Headers $Headers
+# Inspect a specific nearby block (within 32 blocks)
+Invoke-RestMethod "$Base/v1/blocks?x=10&y=64&z=10" -Headers $Headers
 ```
 
 Copy the `session_id` from the world response. Include it in action requests so commands from an older world cannot affect the current one.
@@ -54,6 +58,7 @@ Change `type` and `payload` as follows:
 { "type": "set_weather", "payload": { "value": "rain", "duration": 6000 } }
 { "type": "heal_player", "payload": { "amount": 6 } }
 { "type": "feed_player", "payload": { "amount": 6 } }
+{ "type": "teleport_player", "payload": { "x": 120, "y": 65, "z": -40 } }
 ```
 
 Wrap each example in the same outer object with a fresh `action_id` and the current `session_id`.
@@ -64,6 +69,9 @@ Wrap each example in the same outer object with a fresh `action_id` and the curr
 - Action requests must use `application/json`.
 - The bridge limits traffic to 120 requests per minute.
 - Unknown methods and malformed JSON are rejected.
+- `teleport_player` accepts only safe, loaded ground within 128 blocks; water, blocked destinations, unloaded chunks, and positions outside the world border are rejected.
+- Nearby entity results are limited to 100 and radius is clamped to 1–64 blocks.
+- Block inspection is limited to loaded positions within 32 blocks.
 - Action IDs are idempotent while cached. Reusing an ID with a different body returns `409 action_id_conflict`.
 - If an action takes longer than the HTTP wait window, retry the exact same body and action ID; the bridge joins the in-flight operation rather than scheduling a duplicate.
 - The event history is capped at 200 entries and resets when a new world session starts.
