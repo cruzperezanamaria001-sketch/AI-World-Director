@@ -25,6 +25,7 @@ Read:
 - get_event_history
 - get_nearby_entities
 - inspect_block
+- list_online_players
 
 Actions:
 - spawn_entity
@@ -34,6 +35,7 @@ Actions:
 - heal_player
 - feed_player
 - teleport_player
+- set_gamemode
 - create_event
 - execute_director_action
 
