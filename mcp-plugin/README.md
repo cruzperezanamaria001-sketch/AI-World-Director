@@ -23,6 +23,8 @@ Read:
 - get_player_status
 - get_recent_events
 - get_event_history
+- get_nearby_entities
+- inspect_block
 
 Actions:
 - spawn_entity
@@ -31,6 +33,7 @@ Actions:
 - set_weather
 - heal_player
 - feed_player
+- teleport_player
 - create_event
 - execute_director_action
 
