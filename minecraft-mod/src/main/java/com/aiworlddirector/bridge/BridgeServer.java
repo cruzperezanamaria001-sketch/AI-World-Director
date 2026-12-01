@@ -107,7 +107,6 @@ public final class BridgeServer {
         minecraftServer = null;
         sessionId = null;
         token = null;
-        ACTION_RESULTS.clear();
         synchronized (ACTION_RESULTS) {
             for (CompletableFuture<JsonObject> pending : ACTION_IN_FLIGHT.values()) {
                 pending.complete(error("server_stopping"));
