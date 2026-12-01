@@ -7,6 +7,10 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -175,7 +179,7 @@ public final class BridgeServer {
             }
 
             if ("/v1/player".equals(path) || "/v1/world".equals(path) || "/v1/events".equals(path)
-                    || "/v1/actions".equals(path)) {
+                    || "/v1/entities".equals(path) || "/v1/blocks".equals(path) || "/v1/actions".equals(path)) {
                 boolean allowedMethod = ("/v1/actions".equals(path) && "POST".equals(method))
                         || (!"/v1/actions".equals(path) && "GET".equals(method));
                 if (!allowedMethod) {
@@ -193,6 +197,12 @@ public final class BridgeServer {
                 respond(exchange, result.get("ok").getAsBoolean() ? 200 : 503, result);
             } else if ("GET".equals(method) && "/v1/events".equals(path)) {
                 respond(exchange, 200, eventsStatus(parseEventLimit(exchange)));
+            } else if ("GET".equals(method) && "/v1/entities".equals(path)) {
+                JsonObject result = entitiesStatus(exchange);
+                respond(exchange, result.get("ok").getAsBoolean() ? 200 : 503, result);
+            } else if ("GET".equals(method) && "/v1/blocks".equals(path)) {
+                JsonObject result = blockStatus(exchange);
+                respond(exchange, result.get("ok").getAsBoolean() ? 200 : 400, result);
             } else if ("POST".equals(method) && "/v1/actions".equals(path)) {
                 String contentType = exchange.getRequestHeaders().getFirst("Content-Type");
                 if (contentType == null || !contentType.toLowerCase(Locale.ROOT).startsWith("application/json")) {
@@ -383,6 +393,119 @@ public final class BridgeServer {
         return result;
     }
 
+
+    private static String queryParameter(HttpExchange exchange, String key) {
+        String query = exchange.getRequestURI().getRawQuery();
+        if (query == null || query.isBlank()) return null;
+        for (String pair : query.split("&")) {
+            String[] parts = pair.split("=", 2);
+            if (parts.length == 2 && key.equals(parts[0])) return parts[1];
+        }
+        return null;
+    }
+
+    private static int queryInt(HttpExchange exchange, String key, int fallback, int min, int max) {
+        String value = queryParameter(exchange, key);
+        if (value == null) return fallback;
+        try {
+            return Math.max(min, Math.min(max, Integer.parseInt(value)));
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
+    }
+
+    private static JsonObject entitiesStatus(HttpExchange exchange) {
+        MinecraftServer server = minecraftServer;
+        if (server == null) return error("server_not_ready");
+        int radius = queryInt(exchange, "radius", 24, 1, 64);
+        int limit = queryInt(exchange, "limit", 50, 1, 100);
+        return onServerThread(server, () -> {
+            ServerPlayer player = firstPlayer(server);
+            if (player == null) return error("no_player_online");
+            ServerLevel level = (ServerLevel) player.level();
+            AABB area = player.getBoundingBox().inflate(radius);
+            JsonArray entities = new JsonArray();
+            List<Entity> nearby = level.getEntities(player, area, Entity::isAlive);
+            nearby.sort(java.util.Comparator.comparingDouble(player::distanceTo));
+            int count = 0;
+            for (Entity entity : nearby) {
+                if (count++ >= limit) break;
+                JsonObject entry = new JsonObject();
+                ResourceLocation type = ForgeRegistries.ENTITY_TYPES.getKey(entity.getType());
+                entry.addProperty("uuid", entity.getUUID().toString());
+                entry.addProperty("type", type == null ? "unknown" : type.toString());
+                entry.addProperty("name", entity.getName().getString());
+                entry.addProperty("x", entity.getX());
+                entry.addProperty("y", entity.getY());
+                entry.addProperty("z", entity.getZ());
+                entry.addProperty("distance", Math.round(entity.distanceTo(player) * 100.0) / 100.0);
+                entry.addProperty("alive", entity.isAlive());
+                if (entity instanceof LivingEntity living) {
+                    entry.addProperty("health", living.getHealth());
+                    entry.addProperty("max_health", living.getMaxHealth());
+                    entry.addProperty("is_baby", living.isBaby());
+                }
+                entities.add(entry);
+            }
+            JsonObject result = ok("nearby_entities");
+            result.addProperty("session_id", sessionId);
+            result.addProperty("dimension", player.level().dimension().location().toString());
+            result.addProperty("radius", radius);
+            result.addProperty("returned", entities.size());
+            result.add("entities", entities);
+            return result;
+        });
+    }
+
+    private static JsonObject blockStatus(HttpExchange exchange) {
+        MinecraftServer server = minecraftServer;
+        if (server == null) return error("server_not_ready");
+        String rawX = queryParameter(exchange, "x");
+        String rawY = queryParameter(exchange, "y");
+        String rawZ = queryParameter(exchange, "z");
+        boolean hasAnyCoordinate = rawX != null || rawY != null || rawZ != null;
+        if (hasAnyCoordinate && (rawX == null || rawY == null || rawZ == null)) {
+            return error("coordinates_must_include_x_y_z");
+        }
+        return onServerThread(server, () -> {
+            ServerPlayer player = firstPlayer(server);
+            if (player == null) return error("no_player_online");
+            BlockPos pos = player.blockPosition();
+            if (hasAnyCoordinate) {
+                try {
+                    pos = new BlockPos(Integer.parseInt(rawX), Integer.parseInt(rawY), Integer.parseInt(rawZ));
+                } catch (NumberFormatException invalid) {
+                    return error("invalid_block_coordinates");
+                }
+                if (pos.distSqr(player.blockPosition()) > 32L * 32L) {
+                    return error("block_query_too_far");
+                }
+            }
+            ServerLevel level = (ServerLevel) player.level();
+            if (!level.isInWorldBounds(pos)) return error("block_out_of_world_bounds");
+            if (!level.hasChunkAt(pos)) return error("block_chunk_not_loaded");
+            BlockState state = level.getBlockState(pos);
+            ResourceLocation blockId = ForgeRegistries.BLOCKS.getKey(state.getBlock());
+            ResourceLocation fluidId = ForgeRegistries.FLUIDS.getKey(state.getFluidState().getType());
+            JsonObject result = ok("block_status");
+            result.addProperty("session_id", sessionId);
+            result.addProperty("dimension", level.dimension().location().toString());
+            result.addProperty("x", pos.getX());
+            result.addProperty("y", pos.getY());
+            result.addProperty("z", pos.getZ());
+            result.addProperty("block", blockId == null ? "unknown" : blockId.toString());
+            result.addProperty("state", state.toString());
+            result.addProperty("fluid", fluidId == null ? "unknown" : fluidId.toString());
+            result.addProperty("is_air", state.isAir());
+            result.addProperty("solid", state.isSolid());
+            result.addProperty("has_block_entity", state.hasBlockEntity());
+            result.addProperty("block_light", level.getBrightness(LightLayer.BLOCK, pos));
+            result.addProperty("sky_light", level.getBrightness(LightLayer.SKY, pos));
+            result.addProperty("destroy_speed", state.getDestroySpeed(level, pos));
+            return result;
+        });
+    }
+
     private static JsonObject executeAction(JsonObject request) throws Exception {
         String actionId = stringValue(request, "action_id", "");
         if (actionId.isBlank() || actionId.length() > 128 || !actionId.matches("[A-Za-z0-9._:-]+")) {
@@ -481,17 +604,14 @@ public final class BridgeServer {
         server.execute(() -> {
             try {
                 ServerPlayer player = firstPlayer(server);
-                if (player == null) {
-                    future.complete(error("no_player_online"));
-                    return;
-                }
                 JsonObject result = switch (type) {
-                    case "spawn_entity" -> spawnEntities(player, payload);
-                    case "give_item" -> giveItem(player, payload);
                     case "set_time" -> setTime(server, payload);
                     case "set_weather" -> setWeather(server, payload);
-                    case "heal_player" -> healPlayer(player, payload);
-                    case "feed_player" -> feedPlayer(player, payload);
+                    case "spawn_entity" -> player == null ? error("no_player_online") : spawnEntities(player, payload);
+                    case "give_item" -> player == null ? error("no_player_online") : giveItem(player, payload);
+                    case "heal_player" -> player == null ? error("no_player_online") : healPlayer(player, payload);
+                    case "feed_player" -> player == null ? error("no_player_online") : feedPlayer(player, payload);
+                    case "teleport_player" -> player == null ? error("no_player_online") : teleportPlayer(player, payload);
                     default -> error("unsupported_action");
                 };
                 future.complete(result);
@@ -596,6 +716,42 @@ public final class BridgeServer {
         return result;
     }
 
+
+    private static JsonObject teleportPlayer(ServerPlayer player, JsonObject payload) {
+        double x = doubleValue(payload, "x", Double.NaN);
+        double y = doubleValue(payload, "y", Double.NaN);
+        double z = doubleValue(payload, "z", Double.NaN);
+        if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
+            return error("invalid_teleport_coordinates");
+        }
+        ServerLevel level = (ServerLevel) player.level();
+        if (y < level.getMinBuildHeight() || y >= level.getMaxBuildHeight()) {
+            return error("teleport_y_out_of_bounds");
+        }
+        if (player.distanceToSqr(x, y, z) > 128.0 * 128.0) {
+            return error("teleport_too_far");
+        }
+        BlockPos target = BlockPos.containing(x, y, z);
+        if (!level.getWorldBorder().isWithinBounds(target)) return error("teleport_outside_world_border");
+        if (!level.hasChunkAt(target) || !level.hasChunkAt(target.below())) return error("teleport_chunk_not_loaded");
+        if (!level.getBlockState(target.below()).isSolid()
+                || !level.getFluidState(target).isEmpty()) return error("teleport_destination_not_safe");
+        double dx = x - player.getX();
+        double dy = y - player.getY();
+        double dz = z - player.getZ();
+        if (!level.noCollision(player, player.getBoundingBox().move(dx, dy, dz))) {
+            return error("teleport_destination_blocked");
+        }
+        player.teleportTo(x, y, z);
+        WorldEventLog.add("director_action", "Teleported " + player.getGameProfile().getName()
+                + " to " + target.getX() + ", " + target.getY() + ", " + target.getZ());
+        JsonObject result = ok("teleport_player");
+        result.addProperty("x", player.getX());
+        result.addProperty("y", player.getY());
+        result.addProperty("z", player.getZ());
+        return result;
+    }
+
     private static JsonObject setTime(MinecraftServer server, JsonObject payload) {
         String value = stringValue(payload, "value", "day").toLowerCase(Locale.ROOT);
         long time = switch (value) {
@@ -643,6 +799,16 @@ public final class BridgeServer {
             if (!object.has(key) || !object.get(key).isJsonPrimitive()
                     || !object.get(key).getAsJsonPrimitive().isNumber()) return fallback;
             return object.get(key).getAsInt();
+        } catch (Exception ignored) {
+            return fallback;
+        }
+    }
+
+    private static double doubleValue(JsonObject object, String key, double fallback) {
+        try {
+            if (!object.has(key) || !object.get(key).isJsonPrimitive()
+                    || !object.get(key).getAsJsonPrimitive().isNumber()) return fallback;
+            return object.get(key).getAsDouble();
         } catch (Exception ignored) {
             return fallback;
         }
