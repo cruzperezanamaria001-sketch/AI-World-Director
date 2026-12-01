@@ -31,6 +31,8 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.Locale;
@@ -44,6 +46,8 @@ public final class BridgeServer {
     private static volatile HttpServer httpServer;
     private static volatile MinecraftServer minecraftServer;
     private static volatile String token;
+    private static final int MAX_CACHED_ACTIONS = 256;
+    private static final Map<String, JsonObject> ACTION_RESULTS = new LinkedHashMap<>();
 
     private BridgeServer() {}
 
@@ -203,7 +207,22 @@ public final class BridgeServer {
         return result;
     }
 
-    private static JsonObject executeAction(JsonObject request) throws Exception {
+    private static synchronized JsonObject executeAction(JsonObject request) throws Exception {
+        String actionId = stringValue(request, "action_id", "");
+        if (actionId.isBlank() || actionId.length() > 128) return error("invalid_action_id");
+        JsonObject cached = ACTION_RESULTS.get(actionId);
+        if (cached != null) return cached.deepCopy();
+
+        JsonObject result = executeActionOnce(request);
+        ACTION_RESULTS.put(actionId, result.deepCopy());
+        while (ACTION_RESULTS.size() > MAX_CACHED_ACTIONS) {
+            String oldest = ACTION_RESULTS.keySet().iterator().next();
+            ACTION_RESULTS.remove(oldest);
+        }
+        return result;
+    }
+
+    private static JsonObject executeActionOnce(JsonObject request) throws Exception {
         MinecraftServer server = minecraftServer;
         if (server == null) return error("server_not_ready");
         if (!request.has("type") || !request.get("type").isJsonPrimitive()) return error("missing_action_type");
