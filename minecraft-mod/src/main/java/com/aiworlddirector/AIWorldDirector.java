@@ -38,6 +38,23 @@ public class AIWorldDirector {
     }
 
     @SubscribeEvent
+    public void onPlayerLogout(PlayerEvent.PlayerLoggedOutEvent event) {
+        WorldEventLog.add("player_logout", event.getEntity().getGameProfile().getName() + " left the world");
+    }
+
+    @SubscribeEvent
+    public void onPlayerRespawn(PlayerEvent.PlayerRespawnEvent event) {
+        WorldEventLog.add("player_respawn", event.getEntity().getGameProfile().getName() + " respawned");
+    }
+
+    @SubscribeEvent
+    public void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
+        String player = event.getEntity().getGameProfile().getName();
+        WorldEventLog.add("player_dimension_change", player + " moved from "
+                + event.getFrom().location() + " to " + event.getTo().location());
+    }
+
+    @SubscribeEvent
     public void onLivingDeath(LivingDeathEvent event) {
         String entityName = event.getEntity().getType().builtInRegistryHolder().key().location().toString();
         String detail = entityName + " died";
