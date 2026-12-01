@@ -67,7 +67,7 @@ public class AIWorldDirector {
     @SubscribeEvent
     public void onBlockBroken(BlockEvent.BreakEvent event) {
         String block = event.getState().getBlock().getDescriptionId();
-        String player = event.getPlayer().getGameProfile().getName();
+        String player = event.getPlayer().getName().getString();
         WorldEventLog.add("block_broken", player + " broke " + block + " at "
                 + event.getPos().getX() + ", " + event.getPos().getY() + ", " + event.getPos().getZ());
     }
