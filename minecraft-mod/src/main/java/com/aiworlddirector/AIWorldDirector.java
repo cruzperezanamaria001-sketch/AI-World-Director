@@ -76,7 +76,7 @@ public class AIWorldDirector {
     public void onBlockPlaced(BlockEvent.EntityPlaceEvent event) {
         if (event.getEntity() != null) {
             WorldEventLog.add("block_placed", event.getEntity().getName().getString() + " placed "
-                    + event.getPlacedBlock().getBlock().getDescriptionId() + " at "
+                    + event.getState().getBlock().getDescriptionId() + " at "
                     + event.getPos().getX() + ", " + event.getPos().getY() + ", " + event.getPos().getZ());
         }
     }
