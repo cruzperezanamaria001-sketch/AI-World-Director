@@ -60,6 +60,7 @@ public final class BridgeServer {
     private static volatile String sessionId;
     private static final Map<String, JsonObject> ACTION_RESULTS = new LinkedHashMap<>();
     private static final Map<String, String> ACTION_FINGERPRINTS = new LinkedHashMap<>();
+    private static final Map<String, CompletableFuture<JsonObject>> ACTION_IN_FLIGHT = new LinkedHashMap<>();
     private static final AtomicLong RATE_WINDOW_START = new AtomicLong(System.currentTimeMillis());
     private static final AtomicInteger RATE_REQUESTS = new AtomicInteger();
 
@@ -71,6 +72,7 @@ public final class BridgeServer {
         sessionId = UUID.randomUUID().toString();
         ACTION_RESULTS.clear();
         ACTION_FINGERPRINTS.clear();
+        ACTION_IN_FLIGHT.clear();
         WorldEventLog.reset();
         RATE_WINDOW_START.set(System.currentTimeMillis());
         RATE_REQUESTS.set(0);
@@ -106,7 +108,14 @@ public final class BridgeServer {
         sessionId = null;
         token = null;
         ACTION_RESULTS.clear();
-        ACTION_FINGERPRINTS.clear();
+        synchronized (ACTION_RESULTS) {
+            for (CompletableFuture<JsonObject> pending : ACTION_IN_FLIGHT.values()) {
+                pending.complete(error("server_stopping"));
+            }
+            ACTION_IN_FLIGHT.clear();
+            ACTION_RESULTS.clear();
+            ACTION_FINGERPRINTS.clear();
+        }
         if (current != null) current.stop(1);
         if (executor != null) executor.shutdownNow();
     }
@@ -375,7 +384,7 @@ public final class BridgeServer {
         return result;
     }
 
-    private static synchronized JsonObject executeAction(JsonObject request) throws Exception {
+    private static JsonObject executeAction(JsonObject request) throws Exception {
         String actionId = stringValue(request, "action_id", "");
         if (actionId.isBlank() || actionId.length() > 128 || !actionId.matches("[A-Za-z0-9._:-]+")) {
             return error("invalid_action_id");
@@ -385,23 +394,58 @@ public final class BridgeServer {
             return error("stale_session");
         }
         String fingerprint = fingerprint(request);
-        JsonObject cached = ACTION_RESULTS.get(actionId);
-        if (cached != null) {
-            if (!fingerprint.equals(ACTION_FINGERPRINTS.get(actionId))) return error("action_id_conflict");
-            return cached.deepCopy();
-        }
-
-        JsonObject result = executeActionOnce(request);
-        if (result.has("ok") && result.get("ok").getAsBoolean()) {
-            ACTION_RESULTS.put(actionId, result.deepCopy());
-            ACTION_FINGERPRINTS.put(actionId, fingerprint);
-            while (ACTION_RESULTS.size() > MAX_CACHED_ACTIONS) {
-                String oldest = ACTION_RESULTS.keySet().iterator().next();
-                ACTION_RESULTS.remove(oldest);
-                ACTION_FINGERPRINTS.remove(oldest);
+        CompletableFuture<JsonObject> pending;
+        boolean owner = false;
+        synchronized (ACTION_RESULTS) {
+            JsonObject cached = ACTION_RESULTS.get(actionId);
+            if (cached != null) {
+                if (!fingerprint.equals(ACTION_FINGERPRINTS.get(actionId))) return error("action_id_conflict");
+                return cached.deepCopy();
+            }
+            String knownFingerprint = ACTION_FINGERPRINTS.get(actionId);
+            if (knownFingerprint != null && !fingerprint.equals(knownFingerprint)) {
+                return error("action_id_conflict");
+            }
+            pending = ACTION_IN_FLIGHT.get(actionId);
+            if (pending == null) {
+                pending = new CompletableFuture<>();
+                ACTION_IN_FLIGHT.put(actionId, pending);
+                ACTION_FINGERPRINTS.put(actionId, fingerprint);
+                owner = true;
             }
         }
-        return result;
+
+        if (owner) {
+            CompletableFuture<JsonObject> execution = executeActionOnce(request);
+            CompletableFuture<JsonObject> sharedResult = pending;
+            execution.whenComplete((result, failure) -> {
+                JsonObject resolved = failure == null && result != null ? result : error("action_failed");
+                synchronized (ACTION_RESULTS) {
+                    ACTION_IN_FLIGHT.remove(actionId);
+                    if (resolved.has("ok") && resolved.get("ok").getAsBoolean()) {
+                        ACTION_RESULTS.put(actionId, resolved.deepCopy());
+                        while (ACTION_RESULTS.size() > MAX_CACHED_ACTIONS) {
+                            String oldest = ACTION_RESULTS.keySet().iterator().next();
+                            ACTION_RESULTS.remove(oldest);
+                            ACTION_FINGERPRINTS.remove(oldest);
+                        }
+                    } else {
+                        ACTION_FINGERPRINTS.remove(actionId);
+                    }
+                }
+                sharedResult.complete(resolved);
+            });
+        }
+
+        try {
+            return pending.get(8, TimeUnit.SECONDS).deepCopy();
+        } catch (java.util.concurrent.TimeoutException timeout) {
+            // Keep the in-flight entry: a retry with this action_id joins the same
+            // execution instead of scheduling a duplicate mutation.
+            return error("action_timeout");
+        } catch (Exception exception) {
+            return error("action_failed");
+        }
     }
 
     private static String fingerprint(JsonObject request) {
@@ -414,16 +458,16 @@ public final class BridgeServer {
         }
     }
 
-    private static JsonObject executeActionOnce(JsonObject request) throws Exception {
+    private static CompletableFuture<JsonObject> executeActionOnce(JsonObject request) {
         MinecraftServer server = minecraftServer;
-        if (server == null) return error("server_not_ready");
+        if (server == null) return CompletableFuture.completedFuture(error("server_not_ready"));
         if (!request.has("type") || !request.get("type").isJsonPrimitive()
                 || !request.get("type").getAsJsonPrimitive().isString()) {
-            return error("missing_action_type");
+            return CompletableFuture.completedFuture(error("missing_action_type"));
         }
         String type = request.get("type").getAsString();
         if (request.has("payload") && !request.get("payload").isJsonObject()) {
-            return error("payload_must_be_object");
+            return CompletableFuture.completedFuture(error("payload_must_be_object"));
         }
         JsonObject payload = request.has("payload") ? request.getAsJsonObject("payload") : new JsonObject();
 
@@ -450,11 +494,7 @@ public final class BridgeServer {
                 future.complete(error("action_failed"));
             }
         });
-        try {
-            return future.get(8, TimeUnit.SECONDS);
-        } catch (Exception exception) {
-            return error("action_timeout");
-        }
+        return future;
     }
 
     private static JsonObject spawnEntities(ServerPlayer player, JsonObject payload) {
