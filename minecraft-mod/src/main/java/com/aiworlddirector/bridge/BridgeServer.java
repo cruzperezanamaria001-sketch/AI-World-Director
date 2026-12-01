@@ -214,10 +214,12 @@ public final class BridgeServer {
         if (cached != null) return cached.deepCopy();
 
         JsonObject result = executeActionOnce(request);
-        ACTION_RESULTS.put(actionId, result.deepCopy());
-        while (ACTION_RESULTS.size() > MAX_CACHED_ACTIONS) {
-            String oldest = ACTION_RESULTS.keySet().iterator().next();
-            ACTION_RESULTS.remove(oldest);
+        if (result.has("ok") && result.get("ok").getAsBoolean()) {
+            ACTION_RESULTS.put(actionId, result.deepCopy());
+            while (ACTION_RESULTS.size() > MAX_CACHED_ACTIONS) {
+                String oldest = ACTION_RESULTS.keySet().iterator().next();
+                ACTION_RESULTS.remove(oldest);
+            }
         }
         return result;
     }
