@@ -80,7 +80,7 @@ This provides the public server URL ChatGPT needs without exposing the player's 
 - Require explicit opt-in for destructive or irreversible actions.
 - Never edit player NBT or world files directly.
 - Run all game mutations on the logical server thread.
-- Deduplicate commands with unique action IDs.
+- Deduplicate commands with unique action IDs. The current local bridge caches the last 256 successful IDs in memory; the hosted relay must add durable, session-scoped idempotency before production.
 - Write an append-only action audit log.
 - Expire queued actions when the session disconnects.
 - If the relay or internet disconnects, Minecraft continues normally and no stale actions execute.
