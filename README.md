@@ -1,33 +1,41 @@
 # AI World Director
 
-An AI-driven godlike director for Minecraft Java 1.20.1 using Forge 47.4.10 and Java 17.
-
-The player survives and explores while ChatGPT acts as the world's director. The director observes gameplay, evaluates events, and freely chooses whether to intervene with rewards, challenges, hostile encounters, missions, weather changes, or no action at all.
+AI World Director is a Minecraft Forge 1.20.1 project where ChatGPT acts as a world director: it observes the world and chooses whether to intervene.
 
 ## Repository layout
 
-- `minecraft-mod/`: Forge mod, Java 17.
+- `minecraft-mod/`: Forge mod, Java 17, Forge 47.4.10.
 - `mcp-plugin/`: hosted MCP server scaffold; OAuth 2.1 and relay integration are not enabled yet.
 - `docs/`: architecture, protocol, and development notes.
 
-## Core design
+## Current prototype
 
-- Mixed operation: periodic observation plus event-driven updates.
-- ChatGPT makes the gameplay decisions; the mod only observes and executes validated orders.
-- The Forge mod currently exposes a loopback-only authenticated HTTP bridge for local development.
-- All Minecraft world mutations run on the server thread.
-- Safe defaults and bounded actions; durable deduplication and remote action routing remain planned.
-- The director may choose to do nothing. It is not a fixed random-event generator.
+The Forge mod exposes a loopback-only development bridge on `127.0.0.1:38765`. It provides player/world snapshots, recent events, and six bounded actions: spawn entity, give item, set time, set weather, heal player, and feed player.
+
+The bridge validates JSON requests, limits request size and request rate, uses a local bearer token, tracks world-session IDs, rejects stale-session actions, and deduplicates successful action IDs in memory.
+
+The hosted MCP plugin currently returns HTTP 503 for `/mcp` until OAuth 2.1, MCP Streamable HTTP, and the secure relay are implemented. This repository is not yet ready for a remote ChatGPT connection.
 
 ## Target environment
 
 - Minecraft Java 1.20.1
-- Forge 47.4.10
+- Minecraft Forge 47.4.10
 - Java 17
-- Gradle
 
-## Status
+## Build
 
-The Forge mod contains a working local bridge scaffold with player/world status, recent events, and bounded actions (entity spawn, item reward, time, and weather). The hosted MCP plugin currently returns HTTP 503 for `/mcp` until OAuth 2.1 and the secure relay are implemented. This repository is not yet ready for a remote ChatGPT connection. CI checks the Forge build and MCP plugin TypeScript types.
+From `minecraft-mod/`:
 
-See [Architecture](docs/ARCHITECTURE.md) and [Protocol](docs/PROTOCOL.md).
+```bash
+gradle build --no-daemon
+```
+
+From `mcp-plugin/`:
+
+```bash
+npm install
+npm run typecheck
+npm run build
+```
+
+See [Architecture](docs/ARCHITECTURE.md), [Protocol](docs/PROTOCOL.md), and [MCP plugin README](mcp-plugin/README.md).
